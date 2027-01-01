@@ -1,0 +1,487 @@
+// TAPEFALL: SUBSTRING SEARCH, in Tres. However the word and the text repeat themselves, the time grows with the length of the text, not with the one times the other.
+//
+//     find_all(text, word)         every place the word starts, overlapping ones too
+//
+// The text and the word are both `text` or both `list<u8>`: bytes of any kind, they need be no letters.
+//
+// How it goes. Imagine a tape for every place where the word may have begun. The tapes lie one on another, over the same letters, so only the oldest is held against the text; where it falls,
+// the next one goes on from where it lies. Where the word repeats itself the tapes stand evenly, and a whole run of places is told at once. A tape waits only where a place begins within what
+// was read already: until such a one is met nothing is asked of the tapes, and two letters of the word that seldom stand together are looked for, many places by one instruction of the
+// processor. Which two, is asked of a long text itself, by a pinch from many places of it. A long word goes by leaps.
+//
+// That skipping by rare letters was first made well in memchr (Rust), which takes them from a table of how often a letter is met in general. The worst case is guarded as in the search of
+// Knuth, Morris and Pratt. There is no command of any processor written here: the loops are plain, and the compiler makes them wide.
+//
+const LONG: i64 = 1 << 19        // from here on the choice of the letters pays for itself (measured)
+// how often a letter of the first 128 is met in general, 0 to 9: a short text is not asked, it would cost more than it gives
+const COMMON: text = "00000000025003000000000000000000913111123311434233333333332213111222222222112222212222221211110318355944581264884078953323111100"
+fn common(c: u8) -> u8 { return if c < 128u8 { COMMON[c as i64] } else { if c >= 0xC0u8 { '9' } else { '5' } } }
+// how many letters from `x` in `a` and from `y` in `b` agree, `most` at the most
+fn letters_agree<T>(a: T, x: i64, b: T, y: i64, most: i64) -> i64 {
+    for i in 0..most { if a[x + i] != b[y + i] { return i } }
+    return most
+}
+// the same within one text
+fn goes_on<T>(t: T, x: i64, y: i64, most: i64) -> i64 {
+    for i in 0..most { if t[x + i] != t[y + i] { return i } }
+    return most
+}
+// where, from `from` on, the two letters stand as far apart as in the word
+fn pair_stands<T>(t: T, one: u8, two: u8, p: i64, q: i64, from: i64, upto: i64) -> i64 {
+    for i in from..upto { if t[i + p] == one && t[i + q] == two { return i } }
+    return upto
+}
+// the two letters of the word that are met least in general
+fn rare_in_general<T>(w: T) -> (i64, i64) {
+    n := w.len
+    p := 0
+    q := n - 1
+    if n < 3 { return p, q }
+    a := common(w[0])        // how common is what stands at `p`, and at `q`
+    b := 255u8
+    for k in 1..min(n, 32) {
+        c := common(w[k])
+        if c < a {
+            q = p
+            b = a
+            p = k
+            a = c
+        } else if w[k] != w[p] && (c < b || c == b && abs(k - p) > abs(q - p)) {
+            // (of two met alike the farther: letters side by side go together)
+            q = k
+            b = c
+        }
+    }
+    return p, q
+}
+// how often the two letters stand so, and how often the three
+fn pairs_met<T>(t: T, x: u8, y: u8, p: i64, q: i64, from: i64, upto: i64) -> i64 {
+    c := 0
+    for i in from..upto { if t[i + p] == x && t[i + q] == y { c += 1 } }
+    return c
+}
+fn trios_met<T>(t: T, x: u8, y: u8, v: u8, p: i64, q: i64, o: i64, from: i64, upto: i64) -> i64 {
+    c := 0
+    for i in from..upto { if t[i + p] == x && t[i + q] == y && t[i + o] == v { c += 1 } }
+    return c
+}
+// WHAT IS RARE IS ASKED OF THE TEXT HERSELF, by a pinch from many places of her: which two letters of the word stand together as seldom as no other two
+fn rarest_of<T>(t: T, w: T) -> (i64, i64, i64) {
+    n := w.len
+    met: list<i64> = []
+    for _ in 0..256 { met.add(0) }
+    away := (t.len - 200) / 32
+    for k in 0..32 { for i in k * away..k * away + 64 { met[t[i] as i64] += 1 } }
+    // where each letter stands in the word: of a word long beside the text only the two ends are looked through
+    stands: list<i64> = []
+    for _ in 0..256 { stands.add(-1) }
+    if n * 64 <= t.len || n <= 8192 { for k in 0..n { if stands[w[k] as i64] < 0 { stands[w[k] as i64] = k } } } else {
+        for k in n - 4096..n { stands[w[k] as i64] = k }
+        for k in 0..4096 { stands[w[k] as i64] = k }
+    }
+    // up to six letters of hers, the rarest first, each letter once
+    place: list<i64> = []
+    while place.len < 6 {
+        at := -1
+        for c in 0..256 { if stands[c] >= 0 && (at < 0 || met[c] < met[at]) { at = c } }
+        if at < 0 { break }
+        place.add(stands[at])
+        stands[at] = -1
+    }
+    if place.len == 1 { return 0, n - 1, -1 }
+    // (the pairs are met in pieces of a quarter of a thousand letters. Of two met alike the farther: letters side by side go together)
+    pieces := if t.len >= 1 << 22 { 64 } else { 16 }
+    far := (t.len - n - 300) / pieces
+    if far < 256 { return place[0], place[1], -1 }
+    a := 0
+    b := 1
+    least := 1 << 40
+    for g in 0..place.len {
+        for h in g + 1..place.len {
+            c := 0
+            p := place[g]
+            q := place[h]
+            x := w[p]
+            y := w[q]
+            for k in 0..pieces { c += pairs_met(t, x, y, p, q, k * far, k * far + 256) }
+            if c < least || c == least && abs(p - q) > abs(place[a] - place[b]) {
+                least = c
+                a = g
+                b = h
+            }
+        }
+    }
+    // (even those two are met often: a third place of the word is asked with them, the one that leaves the fewest, be her letter one of the two or not)
+    p := place[a]
+    q := place[b]
+    if least < 2 || n < 3 { return p, q, -1 }
+    x := w[p]
+    y := w[q]
+    z := -1
+    fewest := 1 << 40
+    for o in 0..min(n, 32) {
+        if o == p || o == q { continue }
+        c := 0
+        v := w[o]
+        for k in 0..pieces { c += trios_met(t, x, y, v, p, q, o, k * far, k * far + 256) }
+        if c < fewest {
+            fewest = c
+            z = o
+        }
+    }
+    return p, q, if fewest * 10 < least * 9 { z } else { -1 }
+}
+// THE CIRCLE OF A WORD OF UP TO EIGHT LETTERS: she is held against the text whole, as one number, and the circle is not left. Only a word that lies on herself (`clean` false) and stands `beyond` too ends it, for a long run begins there:
+// told is where, -1 -- there was none
+fn short<T>(had: list<i64>, t: T, w: T, p: i64, q: i64, head: u64, mask: u64, clean: bool, beyond: i64, from: i64, upto: i64) -> (list<i64>, i64) {
+    found := had
+    one := w[p]
+    two := w[q]
+    held_at := -1
+    for s in from..upto {
+        if t[s + p] == one && t[s + q] == two {
+            if (bits::load<u64>(t, s) ^ head) & mask == 0 {
+                if clean || (bits::load<u64>(t, s + beyond) ^ head) & mask != 0 { found.add(s) } else {
+                    held_at = s
+                    break
+                }
+            }
+        }
+    }
+    return found, held_at
+}
+// the same by three letters, where the two stand so too often
+fn short_trio<T>(had: list<i64>, t: T, w: T, p: i64, q: i64, z: i64, head: u64, mask: u64, clean: bool, beyond: i64, from: i64, upto: i64) -> (list<i64>, i64) {
+    found := had
+    one := w[p]
+    two := w[q]
+    more := w[z]
+    held_at := -1
+    for s in from..upto {
+        if t[s + p] == one && t[s + q] == two && t[s + z] == more {
+            if (bits::load<u64>(t, s) ^ head) & mask == 0 {
+                if clean || (bits::load<u64>(t, s + beyond) ^ head) & mask != 0 { found.add(s) } else {
+                    held_at = s
+                    break
+                }
+            }
+        }
+    }
+    return found, held_at
+}
+// the same for a longer one: her first eight letters and her last eight. Up to thirty-two letters two numbers more hold her whole; they may lie one over another
+fn longer<T>(had: list<i64>, t: T, w: T, p: i64, q: i64, clean: bool, from: i64, upto: i64) -> (list<i64>, i64) {
+    found := had
+    n := w.len
+    one := w[p]
+    two := w[q]
+    after := min(8, n - 8)
+    before := max(0, n - 16)
+    a := bits::load<u64>(w, 0)
+    b := bits::load<u64>(w, n - 8)
+    c := bits::load<u64>(w, after)
+    d := bits::load<u64>(w, before)
+    held_at := -1
+    for s in from..upto {
+        if t[s + p] == one && t[s + q] == two {
+            if bits::load<u64>(t, s) == a && bits::load<u64>(t, s + n - 8) == b {
+                if clean { if bits::load<u64>(t, s + after) == c && bits::load<u64>(t, s + before) == d { found.add(s) } } else {
+                    held_at = s
+                    break
+                }
+            }
+        }
+    }
+    return found, held_at
+}
+fn longer_trio<T>(had: list<i64>, t: T, w: T, p: i64, q: i64, z: i64, clean: bool, from: i64, upto: i64) -> (list<i64>, i64) {
+    found := had
+    n := w.len
+    one := w[p]
+    two := w[q]
+    more := w[z]
+    after := min(8, n - 8)
+    before := max(0, n - 16)
+    a := bits::load<u64>(w, 0)
+    b := bits::load<u64>(w, n - 8)
+    c := bits::load<u64>(w, after)
+    d := bits::load<u64>(w, before)
+    held_at := -1
+    for s in from..upto {
+        if t[s + p] == one && t[s + q] == two && t[s + z] == more {
+            if bits::load<u64>(t, s) == a && bits::load<u64>(t, s + n - 8) == b {
+                if clean { if bits::load<u64>(t, s + after) == c && bits::load<u64>(t, s + before) == d { found.add(s) } } else {
+                    held_at = s
+                    break
+                }
+            }
+        }
+    }
+    return found, held_at
+}
+// the same for a word of more than thirty-two letters: she is held on by eights, and `read` is how far. A place within what was read already ends the circle: a tape waited there
+fn long<T>(had: list<i64>, t: T, w: T, p: i64, q: i64, z: i64, was: i64, from: i64, upto: i64) -> (list<i64>, i64, i64) {
+    found := had
+    n := w.len
+    one := w[p]
+    two := w[q]
+    more := w[z]
+    a := bits::load<u64>(w, 0)
+    b := bits::load<u64>(w, n - 8)
+    read := was
+    held_at := -1
+    for s in from..upto {
+        if t[s + p] == one && t[s + q] == two && t[s + z] == more {
+            if bits::load<u64>(t, s) == a && bits::load<u64>(t, s + n - 8) == b {
+                if s < read {
+                    held_at = s
+                    break
+                }
+                k := 8
+                while k + 8 <= n && bits::load<u64>(t, s + k) == bits::load<u64>(w, k) { k += 8 }
+                if k + 8 > n { found.add(s) }
+                read = s + min(k + 8, n)
+            }
+        }
+    }
+    return found, held_at, read
+}
+// the same for a word of thirty-three to sixty-four letters met often: eight numbers hold her whole and are asked at once, so nothing hangs on where she fails
+fn middling<T>(had: list<i64>, t: T, w: T, p: i64, q: i64, z: i64, clean: bool, from: i64, upto: i64) -> (list<i64>, i64) {
+    found := had
+    n := w.len
+    one := w[p]
+    two := w[q]
+    more := w[z]
+    e := n - 32
+    a := bits::load<u64>(w, 0)
+    b := bits::load<u64>(w, 8)
+    c := bits::load<u64>(w, 16)
+    d := bits::load<u64>(w, 24)
+    f := bits::load<u64>(w, e)
+    g := bits::load<u64>(w, e + 8)
+    h := bits::load<u64>(w, e + 16)
+    k := bits::load<u64>(w, e + 24)
+    held_at := -1
+    for s in from..upto {
+        if t[s + p] == one && t[s + q] == two && t[s + z] == more {
+            x := (bits::load<u64>(t, s) ^ a) | (bits::load<u64>(t, s + 8) ^ b) | (bits::load<u64>(t, s + 16) ^ c) | (bits::load<u64>(t, s + 24) ^ d)
+            y := (bits::load<u64>(t, s + e) ^ f) | (bits::load<u64>(t, s + e + 8) ^ g) | (bits::load<u64>(t, s + e + 16) ^ h) | (bits::load<u64>(t, s + e + 24) ^ k)
+            if x | y == 0 {
+                if clean { found.add(s) } else {
+                    held_at = s
+                    break
+                }
+            }
+        }
+    }
+    return found, held_at
+}
+// BY LEAPS: a long word cannot lie in the text without touching a place some way ahead. Four letters are looked at where she would end: where she has none such, she goes on by nearly her
+// whole length, else so far that the last such of hers stands there. Told is where her ends agree, or -1 and how far she came: the text is out, or the leaps are short and the circle is better
+fn leaps<T>(t: T, w: T, steps: list<u16>, from: i64, last: i64) -> (i64, i64) {
+    n := w.len
+    a := bits::load<u64>(w, 0)
+    b := bits::load<u64>(w, n - 8)
+    s := from
+    most := min(n, 2048) - 3
+    while s <= last {
+        begun := s
+        for _ in 0..64 {
+            if s > last { return -1, s }
+            onward := steps[((bits::load<u32>(t, s + n - 4) *% 2654435761u32) >> 18) as i64] as i64
+            // (the longest leap is a number known beforehand: the next place is looked at before this answer is there)
+            if onward == most { s += most } else if onward == 0 {
+                if bits::load<u64>(t, s) == a && bits::load<u64>(t, s + n - 8) == b { return s, s }
+                s += 1
+            } else { s += onward }
+        }
+        if s - begun < 64 * 128 { return -1, s }
+    }
+    return -1, s
+}
+// how far the word may go on, by the four letters that stand where she would end (only the last two thousand of hers are asked)
+fn steps_of<T>(w: T) -> list<u16> {
+    n := w.len
+    most := min(n, 2048) - 3
+    r: list<u16> = []
+    for _ in 0..16384 { r.add(most as u16) }
+    for k in 0..most { r[((bits::load<u32>(w, n - 3 - most + k) *% 2654435761u32) >> 18) as i64] = (most - 1 - k) as u16 }
+    return r
+}
+// WHAT IS KNOWN OF A WORD BEFORE ANY TEXT
+struct Known {
+    head: u64           // her first eight letters as one number, and which of them are hers
+    mask: u64
+    clean: bool         // she does not lie on herself by half and more: a find begins no run
+    beyond: i64         // her turn, some times over: does a short word that lies on herself stand there too, a long run has begun
+}
+fn known<T>(w: T) -> Known {
+    n := w.len
+    head: u64 = 0
+    for j in 0..min(n, 8) { head |= (w[j] as u64) << (8 * j) }
+    // (a shorter end than half is asked again as cheaply as gone on with)
+    clean := n <= 64
+    beyond := 0
+    if clean {
+        for o in 1..n / 2 + 1 {
+            j := 0
+            while o + j < n && w[o + j] == w[j] { j += 1 }
+            if o + j == n {
+                clean = false
+                if n <= 8 { beyond = o * (64 / o) }
+                break
+            }
+        }
+    }
+    if n == 1 {
+        clean = true
+        beyond = 0
+    }
+    return .{ head: head, mask: if n >= 8 { ~0u64 } else { (1u64 << (8 * n)) - 1 }, clean: clean, beyond: beyond }
+}
+// the marks up to `upto`: she falls after so many letters -- how many has the next tape already
+fn marks<T>(w: T, had: list<i64>, upto: i64) -> list<i64> {
+    over := had
+    if over.len == 0 { over = [0, 0] }
+    while over.len <= upto {
+        j := over.len - 1
+        o := over[j]
+        while o > 0 && w[o] != w[j] { o = over[o] }
+        over.add(if w[o] == w[j] { o + 1 } else { 0 })
+    }
+    return over
+}
+// which letters of the word are watched in this text
+fn watched<T>(t: T, w: T) -> (i64, i64, i64) {
+    n := w.len
+    if n < 2 { return 0, 0, -1 }
+    z := -1
+    // (a short text is not asked. The first byte of a wide letter is the same in a whole alphabet: the next one is watched)
+    p := if w[0] >= 0xC0u8 { 1 } else { 0 }
+    q := n - 1
+    if t.len >= LONG { p, q, z = rarest_of(t, w) } else if t.len >= 1 << 14 { p, q = rare_in_general(w) }
+    return p, q, z
+}
+// THE SEARCH OF MAKAR. A reader goes along the text, and the tapes that wait lie one on another: the oldest alone is held against the text, and where she falls the next one goes on from where
+// she lies. Where the word repeats herself the tapes are one range, and the range tells all her places at once. A tape waits only where a place begins within what was read already: until such
+// a one is met nothing is asked of the tapes. Told are the places from `start` on and before `till`
+fn places<T>(t: T, w: T, head: u64, mask: u64, clean: bool, beyond: i64, p: i64, q: i64, z: i64, start: i64, till: i64) -> list<i64> {
+    n := w.len
+    found: list<i64> = []
+    last := till - 1
+    end := last + n          // no place asked for reaches farther
+    from := start
+    whole := min(till, t.len - 7 - beyond)     // up to here eight letters may be taken at once
+    over: list<i64> = []     // the marks, made as far as they are asked
+    read := 0                // so far the text was held against the word
+    stops := 0               // how often a long word ended the circle: where often, she goes by the one that is not left
+    leap := n >= 256 && till - start >= LONG / 8
+    steps: list<u16> = if leap { steps_of(w) } else { [] }
+    while from < whole {
+        s := -1
+        if leap {
+            s, from = leaps(t, w, steps, from, last)
+            if s < 0 {
+                if from > last { break }
+                leap = false
+                continue
+            }
+        } else if n <= 8 {
+            if z < 0 { found, s = short(found, t, w, p, q, head, mask, clean, beyond, from, whole) } else { found, s = short_trio(found, t, w, p, q, z, head, mask, clean, beyond, from, whole) }
+        } else if stops > 16 && n <= 64 { found, s = middling(found, t, w, p, q, if z < 0 { p } else { z }, clean, from, whole) } else if stops > 16 && n <= 4096 { found, s, read = long(found, t, w, p, q, if z < 0 { p } else { z }, read, from, whole) } else {
+            if z < 0 { found, s = longer(found, t, w, p, q, clean && n <= 32, from, whole) } else { found, s = longer_trio(found, t, w, p, q, z, clean && n <= 32, from, whole) }
+        }
+        if s < 0 {
+            from = whole
+            break
+        }
+        if s >= read && n > 32 {
+            // nobody waited: she is held against the text by herself
+            stops += 1
+            m := letters_agree(t, s, w, 0, n)
+            if m == n { found.add(s) }
+            read = s + m
+            from = s + 1
+            continue
+        }
+        // THE TAPES: this one waited
+        m := min(n, 8)          // (the circle has held so many already)
+        i := s + m
+        while i - m <= last {
+            if m < n {
+                g := letters_agree(t, i, w, m, n - m)
+                i += g
+                m += g
+            }
+            if over.len <= m { over = marks(w, over, m) }
+            if m == n {
+                // THE RANGE: while the text goes on with the same turn, a whole word ends at each turn of it
+                gap := n - over[n]
+                run := if over[n] > 0 && i < end && t[i] == t[i - gap] { goes_on(t, i, i - gap, end - i) } else { 0 }
+                i += run
+                m += run
+                while m >= n {
+                    found.add(i - m)
+                    m -= gap
+                }
+            } else {
+                m = over[m]
+                while m > 0 && w[m] != t[i] { m = over[m] }
+            }
+            if m == 0 { break }
+        }
+        read = max(read, i)
+        from = if i - m > last { till } else { i }
+    }
+    // the last letters of the text, where eight can not be taken at once
+    for s in max(from, start)..till { if t[s + p] == w[p] && letters_agree(t, s, w, 0, n) == n { found.add(s) } }
+    return found
+}
+// where the watched letters stand for the first time: in a short text mostly nowhere, and then nothing is made ready
+fn begun<T>(t: T, w: T, p: i64, q: i64, till: i64) -> i64 { return if t.len < LONG { pair_stands(t, w[p], w[q], p, q, 0, till) } else { 0 } }
+// A SHORT WORD IN A SHORT TEXT, and she does not lie on herself: one number, one circle, and nothing else is made ready.
+fn lies_apart(head: u64, n: i64) -> bool {
+    for o in 1..n / 2 + 1 { if (head >> (8 * o)) == (head & ((1u64 << (8 * (n - o))) - 1)) { return false } }
+    return true
+}
+fn at_once<T>(t: T, w: T, head: u64, p: i64, q: i64, start: i64, till: i64) -> list<i64> {
+    n := w.len
+    mask: u64 = if n == 8 { ~0u64 } else { (1u64 << (8 * n)) - 1 }
+    whole := min(till, t.len - 7)
+    found: list<i64> = []
+    found, _ = short(found, t, w, p, q, head, mask, true, 0, start, whole)
+    // the last places: the eight letters the text ends with are one number, and the word is held against it shifted
+    if t.len >= 8 {
+        rest := bits::load<u64>(t, t.len - 8)
+        for s in max(start, whole)..till { if ((rest >> (8 * (s - t.len + 8))) ^ head) & mask == 0 { found.add(s) } }
+    } else {
+        for s in start..till { if letters_agree(t, s, w, 0, n) == n { found.add(s) } }
+    }
+    return found
+}
+fn number_of<T>(w: T) -> u64 {
+    head: u64 = 0
+    for j in 0..min(w.len, 8) { head |= (w[j] as u64) << (8 * j) }
+    return head
+}
+// every place the word starts, one after another (an overlapping one too); an empty word starts everywhere
+fn find_all<T>(t: T, w: T) -> list<i64> {
+    till := t.len - w.len + 1
+    if till <= 0 { return [] }
+    if w.len == 0 { return everywhere(till) }
+    p, q, z := watched(t, w)
+    from := begun(t, w, p, q, till)
+    if from >= till { return [] }
+    if w.len <= 8 && t.len < LONG {
+        head := number_of(w)
+        if lies_apart(head, w.len) { return at_once(t, w, head, p, q, from, till) }
+    }
+    k := known(w)
+    return places(t, w, k.head, k.mask, k.clean, k.beyond, p, q, z, from, till)
+}
+fn everywhere(till: i64) -> list<i64> {
+    r: list<i64> = []
+    for i in 0..till { r.add(i) }
+    return r
+}

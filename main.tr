@@ -1,0 +1,199 @@
+// LOOKS FOR A WORD IN A FILE, OR IN EVERY FILE OF A FOLDER. The files are read as bytes, piece by piece: what is broken in them or is no text at all hinders nothing, and a file may be
+// greater than the memory.
+//
+//     search WORD PATH             the lines where the word stands
+//     search WORD PATH -count      only how many, and how quick
+//     search WORD FILE -measure    the same file again and again, beside the plainest search there is, and do the two agree
+//
+// The answer to the system: 0 -- found, 1 -- not found, 2 -- it could not be looked for (a wrong word in the line, a file that does not open)
+use "search"
+
+// every file under a path: a file is herself
+fn files_of(path: text) -> list<text> {
+    i := file::info(path) else return []
+    if !i.folder { return [path] }
+    found: list<text> = []
+    names := file::files(path) else return []
+    last := path[path.len - 1]
+    under := if last == '/' || last == 92 { path } else { path + file::slash() }
+    for name in names { found += files_of(under + name) }
+    return found
+}
+// the lines of the places, each line once however many stand in it
+// bytes as they can be shown: of a line that is broken the letters stay, and every other byte is a mark
+fn shown(b: list<u8>) -> text {
+    whole := utf8(b)
+    if whole != none { return whole else "" }
+    r: list<u8> = []
+    for c in b { r.add(if c < 128u8 { c } else { 63u8 }) }
+    return utf8(r) else ""
+}
+// `first` is the number of the line the piece begins with
+fn lines_told(name: text, t: list<u8>, places: list<i64>, first: i64) {
+    line := first
+    from := 0
+    shown := -1
+    for p in places {
+        for i in max(from, shown + 1)..p {
+            if t[i] == '\n' {
+                line += 1
+                from = i + 1
+            }
+        }
+        if p <= shown { continue }
+        till := p
+        while till < t.len && t[till] != '\n' { till += 1 }
+        con::say(name, ":", line, ": ", shown(t[from..if till > from && t[till - 1] == 13 { till - 1 } else { till }]))
+        shown = till - 1
+    }
+}
+// letter by letter: what the quick one is held against
+fn plain(t: list<u8>, w: list<u8>) -> list<i64> {
+    found: list<i64> = []
+    for i in 0..t.len - w.len + 1 {
+        k := 0
+        while k < w.len && t[i + k] == w[k] { k += 1 }
+        if k == w.len { found.add(i) }
+    }
+    return found
+}
+fn speed(bytes: i64, seconds: f64) -> text { return "{round(bytes as f64 / max(seconds, 1e-9) / 1e9, 0.01)} GB/s" }
+fn measure(t: list<u8>, w: list<u8>) {
+    quick := 1e9
+    slow := 1e9
+    a: list<i64> = []
+    b: list<i64> = []
+    begun := time::clock()
+    n := 0
+    while n < 5 || time::clock() - begun < 2.0 {
+        s := time::clock()
+        a = @find_all(t, w)
+        quick = min(quick, time::clock() - s)
+        if n < 5 {
+            s = time::clock()
+            b = plain(t, w)
+            slow = min(slow, time::clock() - s)
+        }
+        n += 1
+    }
+    con::say("places:          ", a.len, if a == b { ", the same letter by letter" } else { ", AND LETTER BY LETTER THEY ARE OTHERS" })
+    con::say("this search:     ", speed(t.len, quick), "  (the best of ", n, ")")
+    con::say("letter by letter: ", speed(t.len, slow))
+}
+const PIECE: i64 = 1 << 22
+struct Told { places: i64, bytes: i64, seconds: f64 }
+fn holds(b: list<u8>, c: u8) -> bool {
+    for x in b { if x == c { return true } }
+    return false
+}
+// where the last whole line of a piece ends, 0 -- it holds the end of none
+fn last_end(b: list<u8>) -> i64 {
+    i := b.len
+    while i > 0 && b[i - 1] != 10u8 { i -= 1 }
+    return i
+}
+// how many, and nothing else. The next piece is read from the first place that did not lie in this one whole
+fn counted(path: text, w: list<u8>) -> outcome<Told> {
+    f := file::open(path) else return bad("it does not open")
+    places := 0
+    at := 0
+    seconds := 0.0
+    piece := max(PIECE, w.len * 4)
+    while true {
+        b := f.read(at, piece) else return bad("it is not read")
+        from := time::clock()
+        places += @find_all(b, w).len
+        seconds += time::clock() - from
+        if b.len < piece {
+            at += b.len
+            break
+        }
+        at += b.len - w.len + 1
+    }
+    return good(.{ places: places, bytes: at, seconds: seconds })
+}
+// the lines: a piece is looked through up to the end of her last line, and the next one is read from there. A line longer than the piece makes the piece longer
+fn told(path: text, w: list<u8>) -> outcome<Told> {
+    f := file::open(path) else return bad("it does not open")
+    places := 0
+    at := 0
+    seconds := 0.0
+    line := 1
+    // (a word that holds the end of a line may lie across the lines: then the file is taken whole)
+    across := holds(w, 10u8)
+    piece := PIECE
+    while true {
+        b := f.read(at, piece) else return bad("it is not read")
+        // (a zero among the first bytes: no text, her lines would say nothing)
+        if at == 0 && holds(b[0..min(b.len, 8000)], 0u8) {
+            r := counted(path, w)?
+            if r.places > 0 { con::say(path, ": ", r.places, " places, and it is no text") }
+            return good(r)
+        }
+        last := b.len < piece
+        cut := if last { b.len } else if across { 0 } else { last_end(b) }
+        if cut == 0 && !last {
+            piece *= 2
+            continue
+        }
+        from := time::clock()
+        l := @find_all(b[0..cut], w)
+        seconds += time::clock() - from
+        places += l.len
+        if l.len > 0 { lines_told(path, b[0..cut], l, line) }
+        at += cut
+        if last { break }
+        for i in 0..cut { if b[i] == 10u8 { line += 1 } }
+        piece = PIECE
+    }
+    return good(.{ places: places, bytes: at, seconds: seconds })
+}
+fn main() {
+    given := os::args()
+    if given.len < 2 {
+        con::say("search WORD PATH [-count | -measure]")
+        os::exit(2)
+    }
+    w: list<u8> = utf8(given[0])
+    how := if given.len > 2 { given[2] } else { "" }
+    if given.len > 3 || how != "" && how != "-count" && how != "-measure" {
+        con::say("no such word: ", if given.len > 3 { given[3] } else { how }, ". search WORD PATH [-count | -measure]")
+        os::exit(2)
+    }
+    if w.len == 0 {
+        con::say("the word is empty")
+        os::exit(2)
+    }
+    all := files_of(given[1])
+    if all.len == 0 {
+        con::say("nothing lies at ", given[1])
+        os::exit(2)
+    }
+    sum_: Told = .{ places: 0, bytes: 0, seconds: 0.0 }
+    other := 0
+    for name in all {
+        if how == "-measure" {
+            t: list<u8> = file::load(name) else {
+                other += 1
+                continue
+            }
+            con::say(name, ", ", t.len, " bytes")
+            measure(t, w)
+            continue
+        }
+        r := (if how == "-count" { counted(name, w) } else { told(name, w) }) else why {
+            con::say(name, ": ", why)
+            other += 1
+            continue
+        }
+        sum_.places += r.places
+        sum_.bytes += r.bytes
+        sum_.seconds += r.seconds
+    }
+    if how != "-measure" { con::say(sum_.places, " places in ", all.len - other, " files, ", sum_.bytes, " bytes at ", speed(sum_.bytes, sum_.seconds)) }
+    if other > 0 {
+        con::say(other, " files were not read")
+        os::exit(2)
+    }
+    if how != "-measure" && sum_.places == 0 { os::exit(1) }
+}
